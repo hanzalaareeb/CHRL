@@ -22,6 +22,9 @@ class Config:
     DECAY_RATES = [0.05, 0.05]    # Per-variable decay rate (food, water)
     INIT_STATE_LOW = 0.5          # Internal state starts randomly depleted in
     INIT_STATE_HIGH = 1.0         # [LOW, HIGH] so there is an immediate drive to reduce.
+    HEALTHY_STATE_LOW = 0.80      # All internal variables at/above this are in the healthy band.
+    HEALTHY_STATE_HIGH = 1.20     # Values above this leave the healthy band by overshoot.
+    WARNING_STATE_LOW = 0.50      # Recovery diagnostics start when a variable drops below this.
 
     # ----- Observation -----
     # Per resource the agent sees [dx, dy, distance, capacity_fraction, active]:
@@ -184,7 +187,7 @@ class Config:
     STAGE3_CHECKPOINT_INTERVAL = 50
     STAGE4_CHECKPOINT_INTERVAL = 50
     STAGE2_EXTRA_LOG_INTERVAL = 10
-    PRIMARY_METRIC = "avg_consumption"
+    PRIMARY_METRIC = "homeostatic_checkpoint_score"
     EARLY_STOPPING = True
     EARLY_STOPPING_PATIENCE = 6   # stop after this many non-improving evals
     EARLY_STOPPING_MIN_STAGE = 3  # only start early-stop checks from stage 3 onward
@@ -195,6 +198,9 @@ class Config:
     STAGE2_REFERENCE_COLLAPSE_FRACTION = 0.40
     STAGE3_MIN_EPISODES_BEFORE_EARLY_STOP = 100
     STAGE4_REFERENCE_COLLAPSE_FRACTION = 0.60
+    COLLAPSE_SURVIVAL_DROP = 0.50
+    COLLAPSE_HEALTHY_OCCUPANCY_DROP = 0.50
+    COLLAPSE_WORST_DEFICIT_INCREASE = 1.50
 
     # ----- Logging / checkpoints -----
     LOG_DIR = "runs/homeostatic_ddpg"
