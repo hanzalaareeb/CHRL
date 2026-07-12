@@ -323,13 +323,32 @@ class EvaluationAccumulator:
     food_to_water: list[float] = field(default_factory=list)
     water_to_food: list[float] = field(default_factory=list)
     alternating: list[float] = field(default_factory=list)
+    integrated_drives: list[float] = field(default_factory=list)
+    integrated_worst_deficits: list[float] = field(default_factory=list)
+    maximum_worst_deficits: list[float] = field(default_factory=list)
+    healthy_band_occupancies: list[float] = field(default_factory=list)
+    healthy_band_occupancies_by_variable: list[np.ndarray] = field(default_factory=list)
+    minimum_internal_states: list[float] = field(default_factory=list)
+    minimum_internal_states_by_variable: list[np.ndarray] = field(default_factory=list)
+    integrated_overshoots: list[float] = field(default_factory=list)
+    maximum_overshoots: list[float] = field(default_factory=list)
+    integrated_action_efforts: list[float] = field(default_factory=list)
+    dominant_need_matches: list[float] = field(default_factory=list)
+    dominant_need_valid: list[float] = field(default_factory=list)
+    consumption_bouts: list[float] = field(default_factory=list)
+    total_consumptions: list[float] = field(default_factory=list)
+    total_consumptions_by_type: list[np.ndarray] = field(default_factory=list)
+    recovery_times: list[float] = field(default_factory=list)
+    recovery_completed_counts: list[float] = field(default_factory=list)
+    unresolved_warning_counts: list[float] = field(default_factory=list)
 
-    def add_episode(self, episode_metrics, terminated, nearest_resource_distance):
+    def add_episode(self, episode_metrics, terminated, truncated, nearest_resource_distance):
         threshold = Config.MEANINGFUL_CONSUMPTION_STEP
+        episode_metrics.finalize(terminated, truncated)
         self.rewards.append(float(episode_metrics.episode_reward))
         self.steps.append(float(episode_metrics.episode_steps))
         self.final_drives.append(float(episode_metrics.final_drive))
-        self.survivals.append(float(not terminated))
+        self.survivals.append(float(episode_metrics.survived_full_horizon))
         self.consumptions.append(float(episode_metrics.consumption_events))
         self.first_consumptions.append(
             float(episode_metrics.first_consumption_step if episode_metrics.first_consumption_step >= 0 else episode_metrics.max_steps)
@@ -344,14 +363,67 @@ class EvaluationAccumulator:
         self.food_to_water.append(float(episode_metrics.food_to_water_success))
         self.water_to_food.append(float(episode_metrics.water_to_food_success))
         self.alternating.append(float(episode_metrics.alternating_visit_count))
+        self.integrated_drives.append(float(episode_metrics.integrated_drive))
+        self.integrated_worst_deficits.append(float(episode_metrics.integrated_worst_deficit))
+        self.maximum_worst_deficits.append(float(episode_metrics.maximum_worst_deficit))
+        self.healthy_band_occupancies.append(float(episode_metrics.healthy_band_occupancy))
+        self.healthy_band_occupancies_by_variable.append(episode_metrics.healthy_band_occupancy_by_variable.copy())
+        self.minimum_internal_states.append(float(episode_metrics.minimum_internal_state))
+        self.minimum_internal_states_by_variable.append(episode_metrics.minimum_internal_state_by_variable.copy())
+        self.integrated_overshoots.append(float(episode_metrics.integrated_overshoot))
+        self.maximum_overshoots.append(float(episode_metrics.maximum_overshoot))
+        self.integrated_action_efforts.append(float(episode_metrics.integrated_action_effort))
+        self.dominant_need_matches.append(float(episode_metrics.first_consumed_matches_dominant_need))
+        self.dominant_need_valid.append(float(episode_metrics.dominant_need_match_valid))
+        self.consumption_bouts.append(float(episode_metrics.consumption_bouts))
+        self.total_consumptions.append(float(episode_metrics.total_consumption))
+        self.total_consumptions_by_type.append(episode_metrics.total_consumption_by_type.copy())
+        if not np.isnan(episode_metrics.mean_completed_recovery_time):
+            self.recovery_times.append(float(episode_metrics.mean_completed_recovery_time))
+        self.recovery_completed_counts.append(float(episode_metrics.recovery_completed_count))
+        self.unresolved_warning_counts.append(float(episode_metrics.unresolved_warning_count))
 
     def summary(self):
-        return {
+        healthy_by_var = self._mean_array(self.healthy_band_occupancies_by_variable)
+        min_state_by_var = self._mean_array(self.minimum_internal_states_by_variable)
+        consumption_by_type = self._mean_array(self.total_consumptions_by_type)
+        dominant_valid = float(np.sum(self.dominant_need_valid))
+        summary = {
             "reward": float(np.mean(self.rewards)),
             "steps": float(np.mean(self.steps)),
+            "avg_episode_steps": float(np.mean(self.steps)),
             "final_drive": float(np.mean(self.final_drives)),
+            "avg_final_drive": float(np.mean(self.final_drives)),
             "survived": float(np.mean(self.survivals)),
+            "full_horizon_survival_rate": float(np.mean(self.survivals)),
+            # Compatibility alias: historical avg_consumption counted consuming timesteps.
             "avg_consumption": float(np.mean(self.consumptions)),
+            "avg_consumption_steps": float(np.mean(self.consumptions)),
+            "avg_consumption_bouts": float(np.mean(self.consumption_bouts)),
+            "avg_total_consumption": float(np.mean(self.total_consumptions)),
+            "avg_integrated_drive": float(np.mean(self.integrated_drives)),
+            "avg_integrated_worst_deficit": float(np.mean(self.integrated_worst_deficits)),
+            "avg_maximum_worst_deficit": float(np.mean(self.maximum_worst_deficits)),
+            "avg_healthy_band_occupancy": float(np.mean(self.healthy_band_occupancies)),
+            "avg_minimum_internal_state": float(np.mean(self.minimum_internal_states)),
+            "avg_integrated_overshoot": float(np.mean(self.integrated_overshoots)),
+            "avg_maximum_overshoot": float(np.mean(self.maximum_overshoots)),
+            "avg_integrated_action_effort": float(np.mean(self.integrated_action_efforts)),
+            "dominant_need_match_rate": float(np.sum(self.dominant_need_matches) / dominant_valid) if dominant_valid else 0.0,
+            "dominant_need_coverage_rate": float(np.mean(self.dominant_need_valid)),
+            "mean_completed_recovery_time": float(np.mean(self.recovery_times)) if self.recovery_times else float("nan"),
+            "completed_recovery_count": float(np.mean(self.recovery_completed_counts)),
+            "unresolved_warning_count": float(np.mean(self.unresolved_warning_counts)),
+            "avg_healthy_band_occupancy_by_variable": healthy_by_var.tolist(),
+            "avg_minimum_internal_state_by_variable": min_state_by_var.tolist(),
+            "avg_total_consumption_by_type": consumption_by_type.tolist(),
+        }
+        for idx, label in enumerate(INTERNAL_LABELS[: len(healthy_by_var)]):
+            key = label.lower()
+            summary[f"avg_healthy_band_occupancy_{key}"] = float(healthy_by_var[idx])
+            summary[f"avg_minimum_internal_state_{key}"] = float(min_state_by_var[idx])
+            summary[f"avg_total_consumption_{key}"] = float(consumption_by_type[idx])
+        summary.update({
             "first_consumption": float(np.mean(self.first_consumptions)),
             "resource_entered": float(np.mean(self.entered)),
             "consumed_any_rate": float(np.mean(self.consumed_any)),
@@ -363,4 +435,11 @@ class EvaluationAccumulator:
             "food_to_water_success": float(np.mean(self.food_to_water)),
             "water_to_food_success": float(np.mean(self.water_to_food)),
             "alternating_visit_count": float(np.mean(self.alternating)),
-        }
+        })
+        return summary
+
+    @staticmethod
+    def _mean_array(values):
+        if not values:
+            return np.zeros(0, dtype=np.float64)
+        return np.mean(np.stack(values, axis=0), axis=0)

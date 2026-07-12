@@ -23,10 +23,10 @@ def evaluate(agent, env, use_target=False, n_episodes=1, seed_base=Config.SEED):
         while not done:
             action = agent.select_action(state, add_noise=False, use_target=use_target)
             state, reward, terminated, truncated, info = env.step(action)
-            prev_pos = metrics.update_from_step(reward, info, prev_pos, resource_type)
+            prev_pos = metrics.update_from_step(reward, info, prev_pos, resource_type, action=action, dt=env.dt, h_star=env.H_star)
             nearest_resource_distance = min(nearest_resource_distance, metrics.minimum_distance_reached)
             done = terminated or truncated
 
-        accumulator.add_episode(metrics, terminated, nearest_resource_distance)
+        accumulator.add_episode(metrics, terminated, truncated, nearest_resource_distance)
 
     return accumulator.summary()
