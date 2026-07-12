@@ -16,6 +16,7 @@ from training.checkpoints import (
 from training.evaluation import evaluate
 from training.logging import TrainingLogger
 from training.metrics import EpisodeMetrics
+from training.scoring import HOMEOSTATIC_SCORE_FLOOR, homeostatic_checkpoint_score
 
 
 def exploration_sigma(episode, total_episodes, config):
@@ -52,7 +53,7 @@ def make_tracker():
         "current_survival_streak": 0,
         "longest_survival_streak": 0,
         "best_drive_achieved": float("inf"),
-        "best_eval_score": (-1.0, -float("inf"), -float("inf")),
+        "best_eval_score": HOMEOSTATIC_SCORE_FLOOR,
         "best_eval_policy": None,
         "best_eval_stage": None,
         "best_eval_episode": None,
@@ -69,8 +70,33 @@ def make_tracker():
 def ensure_stage_progress(tracker, stage_name):
     return tracker["stage_progress"].setdefault(
         stage_name,
-        {"best_consumption": -float("inf"), "plateau_evals": 0},
+        {"best_score": HOMEOSTATIC_SCORE_FLOOR, "best_consumption": -float("inf"), "plateau_evals": 0},
     )
+
+
+def collapse_reasons(eval_result, reference, config):
+    reasons = []
+    survival_floor = reference["full_horizon_survival_rate"] * (1.0 - config.COLLAPSE_SURVIVAL_DROP)
+    if eval_result["full_horizon_survival_rate"] < survival_floor:
+        reasons.append(
+            f"survival {eval_result['full_horizon_survival_rate']:.2f} < {survival_floor:.2f}"
+        )
+
+    healthy_floor = reference["avg_healthy_band_occupancy"] * (1.0 - config.COLLAPSE_HEALTHY_OCCUPANCY_DROP)
+    if eval_result["avg_healthy_band_occupancy"] < healthy_floor:
+        reasons.append(
+            f"healthy_occupancy {eval_result['avg_healthy_band_occupancy']:.2f} < {healthy_floor:.2f}"
+        )
+
+    deficit_ceiling = max(reference["avg_integrated_worst_deficit"], 1e-6) * config.COLLAPSE_WORST_DEFICIT_INCREASE
+    if eval_result["avg_integrated_worst_deficit"] > deficit_ceiling:
+        reasons.append(
+            f"worst_deficit {eval_result['avg_integrated_worst_deficit']:.3f} > {deficit_ceiling:.3f}"
+        )
+
+    if eval_result["resource_entered"] <= 0.0 and reference["resource_entered"] > 0.0:
+        reasons.append("no resource reached")
+    return reasons
 
 
 def stage_success_mode(stage_name, config):
@@ -163,8 +189,8 @@ def maybe_log_evals(agent, logger, episode, stage_name, stage_env, full_env, tra
 
     actor_ev = evals["full_actor"]
     target_ev = evals["full_actor_target"]
-    actor_score = (actor_ev["avg_consumption"], actor_ev["survived"], -actor_ev["final_drive"])
-    target_score = (target_ev["avg_consumption"], target_ev["survived"], -target_ev["final_drive"])
+    actor_score = homeostatic_checkpoint_score(actor_ev)
+    target_score = homeostatic_checkpoint_score(target_ev)
     best_name, best_ev, use_target = (
         ("actor_target", target_ev, True) if target_score > actor_score else ("actor", actor_ev, False)
     )
@@ -177,16 +203,25 @@ def maybe_log_evals(agent, logger, episode, stage_name, stage_env, full_env, tra
         tracker["best_eval_stage"] = stage_name
         tracker["best_eval_episode"] = episode + 1
         save_policy_checkpoint(agent, config.BEST_ACTOR_PATH, config.BEST_CRITIC_PATH, use_target=use_target)
+        tqdm.write(
+            f"  [best checkpoint] saved {best_name}: score={best_score}, "
+            f"survival={best_ev['full_horizon_survival_rate']:.2f}, "
+            f"healthy={best_ev['avg_healthy_band_occupancy']:.2f}, "
+            f"worst_deficit={best_ev['avg_integrated_worst_deficit']:.3f}, "
+            f"drive={best_ev['avg_integrated_drive']:.3f}, "
+            f"min_state={best_ev['avg_minimum_internal_state']:.3f}"
+        )
 
-    stage_best = tracker["stage_best_scores"].get(stage_name, (-1.0, -float("inf"), -float("inf")))
+    stage_best = tracker["stage_best_scores"].get(stage_name, HOMEOSTATIC_SCORE_FLOOR)
     if best_score > stage_best:
         tracker["stage_best_scores"][stage_name] = best_score
         stage_actor_path, stage_critic_path = stage_checkpoint_paths(config, stage_name)
         save_policy_checkpoint(agent, stage_actor_path, stage_critic_path, use_target=use_target)
 
     stage_progress = ensure_stage_progress(tracker, stage_name)
-    improved = best_ev["avg_consumption"] > (stage_progress["best_consumption"] + config.EARLY_STOPPING_MIN_DELTA)
+    improved = best_score > stage_progress["best_score"]
     if improved:
+        stage_progress["best_score"] = best_score
         stage_progress["best_consumption"] = best_ev["avg_consumption"]
         stage_progress["plateau_evals"] = 0
     else:
@@ -198,9 +233,10 @@ def maybe_log_evals(agent, logger, episode, stage_name, stage_env, full_env, tra
         f"entered actor={100.0 * evals['stage_actor']['resource_entered']:.1f}%, "
         f"consumed actor={100.0 * evals['stage_actor']['consumed_any_rate']:.1f}%, "
         f"before200 actor={100.0 * evals['stage_actor']['consumed_before_200_rate']:.1f}%) | "
-        f"full(cons actor={actor_ev['avg_consumption']:.2f}, target={target_ev['avg_consumption']:.2f}; "
-        f"nearest actor={actor_ev['nearest_resource_distance']:.2f}, "
-        f"target={target_ev['nearest_resource_distance']:.2f}) | best={best_name}"
+        f"full(surv actor={actor_ev['full_horizon_survival_rate']:.2f}, target={target_ev['full_horizon_survival_rate']:.2f}; "
+        f"healthy actor={actor_ev['avg_healthy_band_occupancy']:.2f}, "
+        f"target={target_ev['avg_healthy_band_occupancy']:.2f}; "
+        f"worst_def actor={actor_ev['avg_integrated_worst_deficit']:.3f}) | best={best_name}"
     )
 
     collapse_detected = False
@@ -209,23 +245,14 @@ def maybe_log_evals(agent, logger, episode, stage_name, stage_env, full_env, tra
             f"  [warning] performance collapse: current consumption={best_ev['avg_consumption']:.2f} "
             f"vs global best={tracker['best_eval_consumption']:.2f}"
         )
-    reference_fraction = config.STAGE4_REFERENCE_COLLAPSE_FRACTION
-    if stage_number(stage_name) == 2:
-        reference_fraction = config.STAGE2_REFERENCE_COLLAPSE_FRACTION
     if reference is not None:
-        checks = [
-            best_ev["avg_consumption"] >= reference_fraction * reference["avg_consumption"],
-            best_ev["food_to_water_success"] >= reference_fraction * reference["food_to_water_success"],
-            best_ev["water_to_food_success"] >= reference_fraction * reference["water_to_food_success"],
-            best_ev["alternating_visit_count"] >= reference_fraction * reference["alternating_visit_count"],
-        ]
-        collapse_detected = not all(checks)
+        reasons = collapse_reasons(best_ev, reference, config)
+        collapse_detected = bool(reasons)
         if collapse_detected:
             tqdm.write(
                 f"  [warning] {stage_name} below reference: "
-                f"cons={best_ev['avg_consumption']:.2f}/{reference['avg_consumption']:.2f}, "
-                f"f->w={100.0 * best_ev['food_to_water_success']:.1f}%/{100.0 * reference['food_to_water_success']:.1f}%, "
-                f"w->f={100.0 * best_ev['water_to_food_success']:.1f}%/{100.0 * reference['water_to_food_success']:.1f}%, "
+                f"{'; '.join(reasons)} | "
+                f"cons_steps={best_ev['avg_consumption_steps']:.2f}/{reference['avg_consumption_steps']:.2f}, "
                 f"alt={best_ev['alternating_visit_count']:.2f}/{reference['alternating_visit_count']:.2f}"
             )
 
@@ -242,7 +269,7 @@ def maybe_log_evals(agent, logger, episode, stage_name, stage_env, full_env, tra
     should_stop = base_should_stop or stage2_should_stop or collapse_detected
     if should_stop:
         tqdm.write(
-            f"  [early stop] avg consumption did not improve for "
+            f"  [early stop] homeostatic score did not improve for "
             f"{stage_progress['plateau_evals']} evaluations in stage '{stage_name}'."
         )
     return {
@@ -258,8 +285,7 @@ def log_stage_transition_eval(agent, logger, episode, from_stage_name, to_stage_
     logger.log_stage_transition(episode, from_stage_name, to_stage_name, actor_ev, target_ev)
     best_name, _, use_target = (
         ("actor_target", target_ev, True)
-        if (target_ev["avg_consumption"], target_ev["survived"], -target_ev["final_drive"])
-        > (actor_ev["avg_consumption"], actor_ev["survived"], -actor_ev["final_drive"])
+        if homeostatic_checkpoint_score(target_ev) > homeostatic_checkpoint_score(actor_ev)
         else ("actor", actor_ev, False)
     )
     checkpoint_label = f"pre_{to_stage_name}"
@@ -267,9 +293,9 @@ def log_stage_transition_eval(agent, logger, episode, from_stage_name, to_stage_
     save_policy_checkpoint(agent, actor_path, critic_path, use_target=use_target)
     tqdm.write(
         f"  [transition eval {from_stage_name} -> {to_stage_name}] "
-        f"actor(cons={actor_ev['avg_consumption']:.2f}, survived={actor_ev['survived']:.2f}, "
+        f"actor(cons_steps={actor_ev['avg_consumption_steps']:.2f}, survived={actor_ev['full_horizon_survival_rate']:.2f}, "
         f"nearest={actor_ev['nearest_resource_distance']:.2f}) | "
-        f"target(cons={target_ev['avg_consumption']:.2f}, survived={target_ev['survived']:.2f}, "
+        f"target(cons_steps={target_ev['avg_consumption_steps']:.2f}, survived={target_ev['full_horizon_survival_rate']:.2f}, "
         f"nearest={target_ev['nearest_resource_distance']:.2f}) | saved={best_name}"
     )
 
@@ -344,7 +370,7 @@ def run_episodes(
             )
             episode_buffer_indices.append(buffer_idx)
             metrics.action_abs_sum += np.abs(action)
-            prev_pos = metrics.update_from_step(reward, info, prev_pos, resource_type, action=action)
+            prev_pos = metrics.update_from_step(reward, info, prev_pos, resource_type, action=action, dt=env.dt, h_star=env.H_star)
 
             state = next_state
             total_steps += 1
@@ -530,10 +556,12 @@ def summarize_final_eval(agent, full_eval_env, tracker, config):
     target_ev = evaluate(agent, full_eval_env, use_target=True)
     print(
         "\n[final policy comparison] "
-        f"actor: reward={actor_ev['reward']:.2f}, steps={actor_ev['steps']}, "
-        f"final_drive={actor_ev['final_drive']:.3f}, survived={'yes' if actor_ev['survived'] else 'no'} | "
-        f"actor_target: reward={target_ev['reward']:.2f}, steps={target_ev['steps']}, "
-        f"final_drive={target_ev['final_drive']:.3f}, survived={'yes' if target_ev['survived'] else 'no'}"
+        f"actor: reward={actor_ev['reward']:.2f}, steps={actor_ev['avg_episode_steps']}, "
+        f"healthy={actor_ev['avg_healthy_band_occupancy']:.2f}, "
+        f"survived={'yes' if actor_ev['full_horizon_survival_rate'] else 'no'} | "
+        f"actor_target: reward={target_ev['reward']:.2f}, steps={target_ev['avg_episode_steps']}, "
+        f"healthy={target_ev['avg_healthy_band_occupancy']:.2f}, "
+        f"survived={'yes' if target_ev['full_horizon_survival_rate'] else 'no'}"
     )
     if tracker["best_eval_policy"] is not None:
         print(
@@ -551,7 +579,11 @@ def train(agent, env, config=Config):
     logger = TrainingLogger(writer)
     tracker = make_tracker()
     tracker["replay_buffer"] = agent.replay_buffer
-    tracker["stage_progress"]["single-stage"] = {"best_consumption": -float("inf"), "plateau_evals": 0}
+    tracker["stage_progress"]["single-stage"] = {
+        "best_score": HOMEOSTATIC_SCORE_FLOOR,
+        "best_consumption": -float("inf"),
+        "plateau_evals": 0,
+    }
     full_eval_env = ContinuousHomeostaticEnv(config, resources=config.RESOURCES, regen_delay=config.REGEN_DELAY, survival_bonus=0.0)
     total_steps, _ = run_episodes(
         agent, env, logger, config, config.MAX_EPISODES, config.MAX_EPISODES, tracker, full_eval_env, stage_name="single-stage"
@@ -574,7 +606,11 @@ def train_curriculum(agent, config=Config):
     full_eval_env = ContinuousHomeostaticEnv(config, resources=config.RESOURCES, regen_delay=config.REGEN_DELAY, survival_bonus=0.0)
 
     for stage_idx, stage in enumerate(config.STAGES):
-        tracker["stage_progress"][stage["name"]] = {"best_consumption": -float("inf"), "plateau_evals": 0}
+        tracker["stage_progress"][stage["name"]] = {
+            "best_score": HOMEOSTATIC_SCORE_FLOOR,
+            "best_consumption": -float("inf"),
+            "plateau_evals": 0,
+        }
         env = ContinuousHomeostaticEnv(
             config,
             resources=stage["resources"],
