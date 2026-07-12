@@ -2,12 +2,13 @@ from config import Config
 from training.metrics import EpisodeMetrics, EvaluationAccumulator
 
 
-def evaluate(agent, env, use_target=False, n_episodes=1, seed_base=Config.SEED):
+def evaluate(agent, env, use_target=False, n_episodes=1, seed_base=Config.SEED, seeds=None):
     accumulator = EvaluationAccumulator()
     resource_type = env.resource_type
+    eval_seeds = list(seeds) if seeds is not None else [seed_base + ep for ep in range(n_episodes)]
 
-    for ep in range(n_episodes):
-        state, _ = env.reset(seed=seed_base + ep)
+    for seed in eval_seeds:
+        state, _ = env.reset(seed=seed)
         metrics = EpisodeMetrics(
             action_dim=agent.action_dim,
             n_internal=env.n_internal,
