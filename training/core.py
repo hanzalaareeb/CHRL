@@ -342,6 +342,9 @@ def run_episodes(
             n_resources=env.n_resources,
             max_steps=env.max_steps,
             initial_internal_state=env.internal_state.copy(),
+            healthy_state_low=env.config.HEALTHY_STATE_LOW,
+            healthy_state_high=env.config.HEALTHY_STATE_HIGH,
+            warning_state_low=env.config.WARNING_STATE_LOW,
         )
         prev_pos = env.agent_pos.copy()
 

@@ -15,6 +15,9 @@ class EpisodeMetrics:
     n_resources: int
     max_steps: int
     initial_internal_state: np.ndarray
+    healthy_state_low: float = Config.HEALTHY_STATE_LOW
+    healthy_state_high: float = Config.HEALTHY_STATE_HIGH
+    warning_state_low: float = Config.WARNING_STATE_LOW
     episode_reward: float = 0.0
     episode_steps: int = 0
     consumption_events: int = 0
@@ -174,8 +177,8 @@ class EpisodeMetrics:
         self.maximum_worst_deficit = max(self.maximum_worst_deficit, worst_deficit)
 
         healthy_by_variable = (
-            (internal_state >= Config.HEALTHY_STATE_LOW)
-            & (internal_state <= Config.HEALTHY_STATE_HIGH)
+            (internal_state >= self.healthy_state_low)
+            & (internal_state <= self.healthy_state_high)
         )
         self.healthy_steps += int(np.all(healthy_by_variable))
         self.healthy_steps_by_variable += healthy_by_variable.astype(np.int64)
@@ -190,9 +193,9 @@ class EpisodeMetrics:
 
         current_time = self.episode_steps * dt
         for idx, value in enumerate(internal_state):
-            if np.isnan(self.recovery_active_since[idx]) and value < Config.WARNING_STATE_LOW:
+            if np.isnan(self.recovery_active_since[idx]) and value < self.warning_state_low:
                 self.recovery_active_since[idx] = current_time
-            elif not np.isnan(self.recovery_active_since[idx]) and value >= Config.HEALTHY_STATE_LOW:
+            elif not np.isnan(self.recovery_active_since[idx]) and value >= self.healthy_state_low:
                 self.recovery_completed_durations.append(float(current_time - self.recovery_active_since[idx]))
                 self.recovery_completed_count += 1
                 self.recovery_active_since[idx] = np.nan

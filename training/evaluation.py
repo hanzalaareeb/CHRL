@@ -15,6 +15,9 @@ def evaluate(agent, env, use_target=False, n_episodes=1, seed_base=Config.SEED, 
             n_resources=env.n_resources,
             max_steps=env.max_steps,
             initial_internal_state=env.internal_state.copy(),
+            healthy_state_low=env.config.HEALTHY_STATE_LOW,
+            healthy_state_high=env.config.HEALTHY_STATE_HIGH,
+            warning_state_low=env.config.WARNING_STATE_LOW,
         )
         terminated = False
         done = False
