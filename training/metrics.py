@@ -18,11 +18,13 @@ class EpisodeMetrics:
     episode_reward: float = 0.0
     episode_steps: int = 0
     consumption_events: int = 0
+    consumption_bouts: int = 0
     distance_travelled: float = 0.0
     minimum_distance_reached: float = float("inf")
     food_visits: int = 0
     water_visits: int = 0
     total_consumption: float = 0.0
+    total_consumption_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0))
     first_food_step: int = -1
     first_water_step: int = -1
     first_consumption_step: int = -1
@@ -46,6 +48,22 @@ class EpisodeMetrics:
     first_opposite_resource_distance: float = float("inf")
     second_resource_nearby_ignored: bool = False
     cluster_visit_counts: np.ndarray = field(default_factory=lambda: np.zeros(2, dtype=int))
+    integrated_drive: float = 0.0
+    integrated_worst_deficit: float = 0.0
+    maximum_worst_deficit: float = 0.0
+    healthy_steps: int = 0
+    healthy_steps_by_variable: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
+    minimum_internal_state_by_variable: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    integrated_overshoot: float = 0.0
+    maximum_overshoot: float = 0.0
+    integrated_action_effort: float = 0.0
+    dominant_need: int = -1
+    recovery_active_since: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    recovery_completed_durations: list[float] = field(default_factory=list)
+    recovery_completed_count: int = 0
+    prev_consuming: bool = False
+    ended_by_truncation: bool = False
+    ended_by_termination: bool = False
 
     def __post_init__(self):
         self.action_abs_sum = np.zeros(self.action_dim)
@@ -55,12 +73,20 @@ class EpisodeMetrics:
         self.prev_within = np.zeros(self.n_resources, dtype=bool)
         self.action_heading_hist = np.zeros(8, dtype=np.int64)
         self.cluster_visit_counts = np.zeros(2, dtype=np.int64)
+        self.total_consumption_by_type = np.zeros(self.n_internal, dtype=np.float64)
+        self.healthy_steps_by_variable = np.zeros(self.n_internal, dtype=np.int64)
+        self.minimum_internal_state_by_variable = np.full(self.n_internal, float("inf"), dtype=np.float64)
+        self.recovery_active_since = np.full(self.n_internal, np.nan, dtype=np.float64)
+        initial_deficits = np.asarray(Config.H_STAR - self.initial_internal_state, dtype=np.float64)
+        self.dominant_need = int(np.argmax(initial_deficits)) if initial_deficits.size else -1
 
-    def update_from_step(self, reward, info, prev_pos, resource_type, action=None):
+    def update_from_step(self, reward, info, prev_pos, resource_type, action=None, dt=Config.DT, h_star=None):
         current_pos = np.asarray(info["agent_pos"], dtype=np.float64)
         delivered = np.asarray(info["delivered"], dtype=np.float64)
         within = np.asarray(info["within_radius"], dtype=bool)
         dists = np.asarray(info["dists"], dtype=np.float64)
+        internal_state = np.asarray(info["internal_state"], dtype=np.float64)
+        h_star = np.full(self.n_internal, Config.H_STAR, dtype=np.float64) if h_star is None else np.asarray(h_star, dtype=np.float64)
         rising = within & ~self.prev_within
         resource_pos = np.asarray(info.get("resource_pos")) if info.get("resource_pos") is not None else None
 
@@ -74,14 +100,18 @@ class EpisodeMetrics:
         self.food_visits += int(np.sum(rising[food_mask]))
         self.water_visits += int(np.sum(rising[water_mask]))
         self.consumption_events += int(np.any(delivered > 0.0))
+        consuming = bool(np.any(delivered > 0.0))
+        self.consumption_bouts += int(consuming and not self.prev_consuming)
         self.total_consumption += float(np.sum(delivered))
+        np.add.at(self.total_consumption_by_type, resource_type, delivered)
         self.time_inside_resource_radius += int(np.any(within))
         self.unique_resources_mask |= within
         self.best_drive = min(self.best_drive, float(info["drive"]))
-        self.states_sum += np.asarray(info["internal_state"], dtype=np.float64)
-        self.final_food = float(info["internal_state"][0])
-        self.final_water = float(info["internal_state"][1])
+        self.states_sum += internal_state
+        self.final_food = float(internal_state[0])
+        self.final_water = float(internal_state[1])
         self.final_drive = float(info["drive"])
+        self._update_homeostatic_metrics(internal_state, h_star, action, dt)
 
         self.nearest_food_sum += float(dists[food_mask].min())
         self.nearest_water_sum += float(dists[water_mask].min())
@@ -128,11 +158,52 @@ class EpisodeMetrics:
             self.second_resource_nearby_ignored = (self.first_opposite_resource_distance <= 2.0) and (not opposite_consumed)
 
         self.prev_within = within
+        self.prev_consuming = consuming
         return current_pos
+
+    def finalize(self, terminated, truncated):
+        self.ended_by_termination = bool(terminated)
+        self.ended_by_truncation = bool(truncated)
+
+    def _update_homeostatic_metrics(self, internal_state, h_star, action, dt):
+        self.integrated_drive += float(self.final_drive) * dt
+
+        deficits = np.maximum(h_star - internal_state, 0.0)
+        worst_deficit = float(np.max(deficits)) if deficits.size else 0.0
+        self.integrated_worst_deficit += worst_deficit * dt
+        self.maximum_worst_deficit = max(self.maximum_worst_deficit, worst_deficit)
+
+        healthy_by_variable = (
+            (internal_state >= Config.HEALTHY_STATE_LOW)
+            & (internal_state <= Config.HEALTHY_STATE_HIGH)
+        )
+        self.healthy_steps += int(np.all(healthy_by_variable))
+        self.healthy_steps_by_variable += healthy_by_variable.astype(np.int64)
+        self.minimum_internal_state_by_variable = np.minimum(self.minimum_internal_state_by_variable, internal_state)
+
+        overshoot = np.maximum(internal_state - h_star, 0.0)
+        self.integrated_overshoot += float(np.sum(overshoot)) * dt
+        self.maximum_overshoot = max(self.maximum_overshoot, float(np.max(overshoot)) if overshoot.size else 0.0)
+        if action is not None:
+            action = np.asarray(action, dtype=np.float64)
+            self.integrated_action_effort += float(np.sum(action ** 2)) * dt
+
+        current_time = self.episode_steps * dt
+        for idx, value in enumerate(internal_state):
+            if np.isnan(self.recovery_active_since[idx]) and value < Config.WARNING_STATE_LOW:
+                self.recovery_active_since[idx] = current_time
+            elif not np.isnan(self.recovery_active_since[idx]) and value >= Config.HEALTHY_STATE_LOW:
+                self.recovery_completed_durations.append(float(current_time - self.recovery_active_since[idx]))
+                self.recovery_completed_count += 1
+                self.recovery_active_since[idx] = np.nan
 
     @property
     def consumed_any(self):
         return self.consumption_events > 0
+
+    @property
+    def consumption_steps(self):
+        return self.consumption_events
 
     @property
     def entered_resource(self):
@@ -168,6 +239,42 @@ class EpisodeMetrics:
     @property
     def alternating_visit_count(self):
         return max(0, len(self.consumed_sequence) - 1)
+
+    @property
+    def survived_full_horizon(self):
+        return int(self.ended_by_truncation and not self.ended_by_termination)
+
+    @property
+    def healthy_band_occupancy(self):
+        return self.healthy_steps / max(self.episode_steps, 1)
+
+    @property
+    def healthy_band_occupancy_by_variable(self):
+        return self.healthy_steps_by_variable / max(self.episode_steps, 1)
+
+    @property
+    def minimum_internal_state(self):
+        if self.minimum_internal_state_by_variable.size == 0:
+            return float("nan")
+        return float(np.min(self.minimum_internal_state_by_variable))
+
+    @property
+    def dominant_need_match_valid(self):
+        return self.first_consumed_type >= 0
+
+    @property
+    def first_consumed_matches_dominant_need(self):
+        return self.dominant_need_match_valid and self.first_consumed_type == self.dominant_need
+
+    @property
+    def mean_completed_recovery_time(self):
+        if not self.recovery_completed_durations:
+            return float("nan")
+        return float(np.mean(self.recovery_completed_durations))
+
+    @property
+    def unresolved_warning_count(self):
+        return int(np.sum(~np.isnan(self.recovery_active_since)))
 
     @property
     def unique_resources_visited(self):
