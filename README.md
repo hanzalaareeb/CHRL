@@ -31,13 +31,28 @@ The evaluation layer reports homeostasis-first metrics in addition to legacy con
 - `avg_minimum_internal_state`: average minimum internal reserve reached during evaluation, including per-variable minima.
 - `avg_integrated_overshoot` and `avg_maximum_overshoot`: excess internal state above `H_star`.
 - `avg_integrated_action_effort`: unweighted `sum(action ** 2) * dt`, separate from the reward's effort penalty.
-- `dominant_need_coverage_rate`: fraction of episodes where any first consumption happened.
-- `dominant_need_match_rate`: among episodes with a first consumption, the fraction where the consumed resource matched the largest initial deficit.
+- `dominant_need_coverage_rate` measures the fraction of episodes where the first delivery contained exactly one resource type. A simultaneous first delivery stays ambiguous for the entire episode.
+- `dominant_need_match_rate` measures how often that first type matched the largest initial deficit among covered episodes.
 - `avg_consumption_steps`: compatibility alias for historical `avg_consumption`; it counts timesteps with any delivered resource.
 - `avg_consumption_bouts`: resource consumption onsets, so consecutive consuming steps count as one bout.
 - `avg_total_consumption`: delivered resource quantity summed over the episode.
 
 `HEALTHY_STATE_LOW`, `HEALTHY_STATE_HIGH`, and `WARNING_STATE_LOW` live in `config.py` so the healthy band and warning-recovery diagnostics remain configurable.
+
+### Resource switching
+
+A visit counts toward switching when the agent receives a resource while inside the radius of only one resource type. The evaluator records a switch when the next such visit is to the other type. Gaps, repeated visits to the same type, and time in overlapping food and water zones preserve the last qualifying visit. This prevents depletion or regeneration under a stationary agent from creating switches.
+
+| Sequence | Switches | Direction |
+| --- | ---: | --- |
+| Five steps in the overlap | 0 | None |
+| Food → overlap → food | 0 | None |
+| Food → overlap → water | 1 | Food to water |
+| Water → gap → food → water | 2 | Both |
+
+`alternating_visit_count` reports the mean number of switches per episode. `food_to_water_success` and `water_to_food_success` report the fraction of episodes with at least one switch in each direction. All deliveries still contribute to intake, first food and water times, and consumption steps. A single uninterrupted consumption bout can include a switch.
+
+Stages 2–5 require a switch for episode success. Stage 2 also requires the nearest opposite resource to be within 2 world units at the first qualifying visit. Stage 1 still checks navigation. Historical switching scores in [the training log](TRAINING_LOG.md) can be inflated by overlap. Re-evaluate saved weights before comparing them with new runs.
 
 ## Checkpoint Selection
 
@@ -57,11 +72,12 @@ Consumption remains available for diagnostics and backwards-compatible output, b
 ## Files
 
 - `config.py`: experiment and curriculum settings
-- `env.py`: environment
+- `envs/homeostatic.py`: environment
 - `agents/`: DDPG and TD3 agents
-- `train.py`: training loop and curriculum logic
-- `diagnostics.py`: reward / critic diagnostics
-- `visualize.py`: trajectory and resource plots
+- `training/core.py`: training loop and curriculum logic
+- `training/metrics.py` and `training/scoring.py`: rollout metrics and checkpoint ranking
+- `diagnostics/core.py`: reward / critic diagnostics
+- `visualization/core.py`: trajectory and resource plots
 - `evaluate_all_checkpoints.py`: fixed-seed checkpoint comparison
 - `analysis/`: numbered training and test outputs
 
@@ -74,6 +90,8 @@ Each run auto-saves into `analysis/training_XXX/` or `analysis/test_XXX/`:
 - `plots/`
 - `checkpoints/`
 
+The checkpoint evaluator compares the latest, best, and available stage checkpoints across all five stages. It needs both actor and critic `.pth` files. Git ignores these weights, so a fresh clone needs a new training run or restored checkpoint files.
+
 ## Logs
 
-- Training comparisons: [TRAINING_LOG.md](/Users/khanhanzalaareeb/Documents/project/CHRL/TRAINING_LOG.md)
+- [Training comparisons](TRAINING_LOG.md)

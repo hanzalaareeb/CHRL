@@ -102,8 +102,9 @@ class EpisodeMetrics:
         self.minimum_distance_reached = min(self.minimum_distance_reached, float(np.min(dists)))
         self.food_visits += int(np.sum(rising[food_mask]))
         self.water_visits += int(np.sum(rising[water_mask]))
-        self.consumption_events += int(np.any(delivered > 0.0))
-        consuming = bool(np.any(delivered > 0.0))
+        consumed_mask = delivered > 0.0
+        consuming = bool(np.any(consumed_mask))
+        self.consumption_events += int(consuming)
         self.consumption_bouts += int(consuming and not self.prev_consuming)
         self.total_consumption += float(np.sum(delivered))
         np.add.at(self.total_consumption_by_type, resource_type, delivered)
@@ -132,37 +133,39 @@ class EpisodeMetrics:
                 cluster_idx = 1 if resource_pos[idx, 0] >= 0.0 else 0
                 self.cluster_visit_counts[cluster_idx] += 1
 
-        if self.first_food_step < 0 and np.any(delivered[food_mask] > 0.0):
+        if self.first_food_step < 0 and np.any(consumed_mask & food_mask):
             self.first_food_step = self.episode_steps
-        if self.first_water_step < 0 and np.any(delivered[water_mask] > 0.0):
+        if self.first_water_step < 0 and np.any(consumed_mask & water_mask):
             self.first_water_step = self.episode_steps
-        if self.first_consumption_step < 0 and np.any(delivered > 0.0):
-            self.first_consumption_step = self.episode_steps
-
-        consumed_mask = delivered > 0.0
-        if np.any(consumed_mask):
-            consumed_indices = np.where(consumed_mask)[0]
-            consumed_types = sorted(set(resource_type[consumed_mask].tolist()))
-            if self.first_consumed_resource_idx < 0:
-                self.first_consumed_resource_idx = int(consumed_indices[0])
-                first_type = int(resource_type[self.first_consumed_resource_idx])
-                opposite_mask = resource_type != first_type
-                self.first_opposite_resource_distance = float(np.min(dists[opposite_mask])) if np.any(opposite_mask) else float("inf")
-            if self.first_consumed_type < 0 and consumed_types:
-                self.first_consumed_type = int(consumed_types[0])
-            for consumed_type in consumed_types:
-                if not self.consumed_sequence or self.consumed_sequence[-1] != consumed_type:
-                    self.consumed_sequence.append(int(consumed_type))
-        if self.first_consumed_type >= 0 and self.first_opposite_resource_distance < float("inf"):
-            opposite_consumed = (
-                (self.first_consumed_type == 0 and self.first_water_step >= 0)
-                or (self.first_consumed_type == 1 and self.first_food_step >= 0)
-            )
-            self.second_resource_nearby_ignored = (self.first_opposite_resource_distance <= 2.0) and (not opposite_consumed)
+        if consuming:
+            self._record_visit(consumed_mask, within, resource_type, dists)
 
         self.prev_within = within
         self.prev_consuming = consuming
         return current_pos
+
+    def _record_visit(self, consumed_mask, within, resource_type, dists):
+        idx = int(np.argmax(consumed_mask))
+        kind = int(resource_type[idx])
+        opposite = resource_type != kind
+        if self.first_consumption_step < 0:
+            self.first_consumption_step = self.episode_steps
+            # Simultaneous deliveries have no first type, even if a later step does.
+            if not np.any(consumed_mask & opposite):
+                self.first_consumed_resource_idx = idx
+                self.first_consumed_type = kind
+
+        # Depletion can change which site delivers without any movement.
+        # Keep the last exclusive visit across overlaps and gaps in consumption.
+        if np.any(within & opposite):
+            return
+        if not self.consumed_sequence:
+            self.first_opposite_resource_distance = float(np.min(dists[opposite]))
+        if not self.consumed_sequence or self.consumed_sequence[-1] != kind:
+            self.consumed_sequence.append(kind)
+            self.second_resource_nearby_ignored = (
+                self.first_opposite_resource_distance <= 2.0 and self.alternating_visit_count == 0
+            )
 
     def finalize(self, terminated, truncated):
         self.ended_by_termination = bool(terminated)
@@ -305,7 +308,7 @@ class EpisodeMetrics:
 
     @property
     def same_cluster_dual_resource(self):
-        return self.both_resources_consumed and self.first_opposite_resource_distance <= 2.0
+        return self.alternating_visit_count > 0 and self.first_opposite_resource_distance <= 2.0
 
 
 @dataclass

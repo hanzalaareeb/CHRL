@@ -125,12 +125,7 @@ def build_episode_summary(metrics, env, info, tracker, total_steps, config):
     consumed_before_200 = metrics.consumed_before(config.MEANINGFUL_CONSUMPTION_STEP)
     consumed_food_before_threshold = metrics.consumed_food_before(config.DUAL_RESOURCE_SUCCESS_STEP_THRESHOLD)
     consumed_water_before_threshold = metrics.consumed_water_before(config.DUAL_RESOURCE_SUCCESS_STEP_THRESHOLD)
-    dual_resource_success = (
-        metrics.both_resources_consumed
-        or metrics.food_to_water_success
-        or metrics.water_to_food_success
-        or (consumed_food_before_threshold and consumed_water_before_threshold)
-    )
+    dual_resource_success = metrics.alternating_visit_count > 0
     replay_success = metrics.consumed_any or metrics.entered_resource or consumed_before_200
     initial_deficits = env.H_star - metrics.initial_internal_state
     start_dominant_need_type = int(np.argmax(initial_deficits))

@@ -116,8 +116,8 @@ class Config:
         },
     ]
     # Advance to the next stage early once success rate over the last
-    # STAGE_ADVANCE_WINDOW episodes exceeds the threshold (success = survived the
-    # whole episode). Otherwise the stage runs out its `episodes` budget.
+    # STAGE_ADVANCE_WINDOW episodes reaches the threshold. Stage 1 checks
+    # navigation, stage 2 checks local switching, and stages 3-5 check switching.
     STAGE_ADVANCE_WINDOW = 20
     STAGE_ADVANCE_THRESHOLD = 0.80
     DUAL_RESOURCE_SUCCESS_STAGES = (2,)

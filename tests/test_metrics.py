@@ -2,6 +2,10 @@ import unittest
 
 import numpy as np
 
+from config import Config
+from env import ContinuousHomeostaticEnv
+from replay_buffer import ReplayBuffer
+from training.core import build_episode_summary, episode_success
 from training.metrics import EpisodeMetrics, EvaluationAccumulator
 
 
@@ -96,6 +100,51 @@ class EpisodeMetricTests(unittest.TestCase):
         self.step(metric, (1.0, 1.0), delivered=(0.0, 0.1))
         self.assertEqual(metric.consumption_events, 3)
         self.assertEqual(metric.consumption_bouts, 2)
+
+    def test_overlap_preserves_consumption_without_inventing_a_choice(self):
+        metric = metrics(initial=(0.2, 0.8), max_steps=5)
+        for _ in range(5):
+            self.step(metric, (0.8, 0.9), delivered=(0.1, 0.2))
+        self.assertEqual(metric.alternating_visit_count, 0)
+        self.assertFalse(metric.food_to_water_success)
+        self.assertFalse(metric.water_to_food_success)
+        self.assertFalse(metric.dominant_need_match_valid)
+        self.assertEqual((metric.first_food_step, metric.first_water_step), (1, 1))
+        self.assertTrue(metric.both_resources_consumed)
+        self.assertEqual(metric.consumption_steps, 5)
+        self.assertEqual(metric.consumption_bouts, 1)
+        np.testing.assert_allclose(metric.total_consumption_by_type, [0.5, 1.0])
+
+    def test_depletion_inside_overlap_cannot_create_switches(self):
+        metric = metrics()
+        for delivery in [(0.1, 0.0), (0.0, 0.1), (0.1, 0.0)]:
+            observation = info((0.9, 0.9), delivery)
+            observation["within_radius"][:] = True
+            metric.update_from_step(0.0, observation, np.zeros(2), RESOURCE_TYPE)
+        self.assertEqual(metric.alternating_visit_count, 0)
+
+    def test_only_changes_between_exclusive_visits_count(self):
+        metric = metrics(max_steps=8)
+        food, water, both = (0.1, 0.0), (0.0, 0.1), (0.1, 0.1)
+        for delivery in [both, water, both, water, (0.0, 0.0), food, food]:
+            self.step(metric, (0.9, 0.9), delivery)
+        self.assertEqual(metric.alternating_visit_count, 1)
+        self.assertTrue(metric.water_to_food_success)
+        self.assertFalse(metric.food_to_water_success)
+        self.assertFalse(metric.dominant_need_match_valid)
+        self.step(metric, (0.9, 0.9), water)
+        self.assertEqual(metric.alternating_visit_count, 2)
+        self.assertTrue(metric.food_to_water_success)
+
+    def test_curriculum_requires_a_switch_even_when_both_resources_arrive_early(self):
+        env = ContinuousHomeostaticEnv(Config)
+        tracker = {"replay_buffer": ReplayBuffer(1, 2, max_size=1)}
+        metric = metrics()
+        for delivery, expected in [((0.1, 0.0), False), ((0.1, 0.1), False), ((0.0, 0.1), True)]:
+            self.step(metric, (0.9, 0.9), delivery)
+            summary = build_episode_summary(metric, env, {}, tracker, metric.episode_steps, Config)
+            for stage in Config.STAGES[1:]:
+                self.assertEqual(episode_success(stage["name"], summary, Config), expected)
 
     def test_accumulator_reports_homeostatic_survival_rate(self):
         accumulator = EvaluationAccumulator()

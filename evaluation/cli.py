@@ -24,20 +24,10 @@ def infer_stage_aliases(run_dir, available):
     if not os.path.exists(training_log) or "best" not in available:
         return available
 
-    text = open(training_log, "r", encoding="utf-8").read()
-    match = re.search(r"\[best checkpoint\].*during stage '([^']+)'", text)
-    if not match:
-        return available
-
-    stage_name = match.group(1)
-    if stage_name.startswith("1-") and "stage1_best" not in available:
-        available["stage1_best"] = available["best"]
-    if stage_name.startswith("2-") and "stage2_best" not in available:
-        available["stage2_best"] = available["best"]
-    if stage_name.startswith("3-") and "stage3_best" not in available:
-        available["stage3_best"] = available["best"]
-    if stage_name.startswith("4-") and "stage4_best" not in available:
-        available["stage4_best"] = available["best"]
+    with open(training_log, encoding="utf-8") as handle:
+        match = re.search(r"\[best checkpoint\].*during stage '(\d+)-", handle.read())
+    if match:
+        available.setdefault(f"stage{match.group(1)}_best", available["best"])
     return available
 
 
@@ -120,7 +110,7 @@ def main():
         print(f"[evaluate] missing checkpoints in this run: {', '.join(missing)}")
 
     results = []
-    for name in ["latest", "best", "stage1_best", "stage2_best", "stage3_best", "stage4_best"]:
+    for name in requested:
         if name not in available:
             continue
         actor_path, critic_path = available[name]

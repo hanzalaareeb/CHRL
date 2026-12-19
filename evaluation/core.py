@@ -24,10 +24,13 @@ def checkpoint_path_map(run_dir):
     return {
         "latest": (os.path.join(checkpoint_dir, "homeostatic_actor.pth"), os.path.join(checkpoint_dir, "homeostatic_critic.pth")),
         "best": (os.path.join(checkpoint_dir, "best_actor.pth"), os.path.join(checkpoint_dir, "best_critic.pth")),
-        "stage1_best": (os.path.join(checkpoint_dir, "stage1_best_actor.pth"), os.path.join(checkpoint_dir, "stage1_best_critic.pth")),
-        "stage2_best": (os.path.join(checkpoint_dir, "stage2_best_actor.pth"), os.path.join(checkpoint_dir, "stage2_best_critic.pth")),
-        "stage3_best": (os.path.join(checkpoint_dir, "stage3_best_actor.pth"), os.path.join(checkpoint_dir, "stage3_best_critic.pth")),
-        "stage4_best": (os.path.join(checkpoint_dir, "stage4_best_actor.pth"), os.path.join(checkpoint_dir, "stage4_best_critic.pth")),
+        **{
+            f"stage{i}_best": (
+                os.path.join(checkpoint_dir, f"stage{i}_best_actor.pth"),
+                os.path.join(checkpoint_dir, f"stage{i}_best_critic.pth"),
+            )
+            for i in range(1, len(Config.STAGES) + 1)
+        },
     }
 
 
