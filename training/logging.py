@@ -100,7 +100,7 @@ class TrainingLogger:
             prefix = f"Eval/{stage_name}/{name}"
             for metric_name, value in ev.items():
                 tag = "".join(part.title() for part in metric_name.split("_"))
-                self.writer.add_scalar(f"{prefix}/{tag}", value, episode)
+                self._add_metric(prefix, tag, value, episode)
 
         if reference is not None:
             for name, ev in (("actor", evals["full_actor"]), ("actor_target", evals["full_actor_target"])):
@@ -131,4 +131,13 @@ class TrainingLogger:
             prefix = f"Transition/{from_stage_name}_to_{to_stage_name}/{name}"
             for metric_name, value in ev.items():
                 tag = "".join(part.title() for part in metric_name.split("_"))
-                self.writer.add_scalar(f"{prefix}/{tag}", value, episode)
+                self._add_metric(prefix, tag, value, episode)
+
+    def _add_metric(self, prefix, tag, value, episode):
+        if np.isscalar(value):
+            self.writer.add_scalar(f"{prefix}/{tag}", value, episode)
+            return
+        values = np.asarray(value, dtype=np.float64)
+        for idx, item in enumerate(values):
+            label = INTERNAL_LABELS[idx] if idx < len(INTERNAL_LABELS) else f"State{idx + 1}"
+            self.writer.add_scalar(f"{prefix}/{tag}/{label}", float(item), episode)

@@ -24,27 +24,32 @@ def infer_stage_aliases(run_dir, available):
     if not os.path.exists(training_log) or "best" not in available:
         return available
 
-    text = open(training_log, "r", encoding="utf-8").read()
-    match = re.search(r"\[best checkpoint\].*during stage '([^']+)'", text)
-    if not match:
-        return available
-
-    stage_name = match.group(1)
-    if stage_name.startswith("1-") and "stage1_best" not in available:
-        available["stage1_best"] = available["best"]
-    if stage_name.startswith("2-") and "stage2_best" not in available:
-        available["stage2_best"] = available["best"]
-    if stage_name.startswith("3-") and "stage3_best" not in available:
-        available["stage3_best"] = available["best"]
-    if stage_name.startswith("4-") and "stage4_best" not in available:
-        available["stage4_best"] = available["best"]
+    with open(training_log, encoding="utf-8") as handle:
+        match = re.search(r"\[best checkpoint\].*during stage '(\d+)-", handle.read())
+    if match:
+        available.setdefault(f"stage{match.group(1)}_best", available["best"])
     return available
 
 
 def print_summary_table(results):
-    print("\nCheckpoint\tAvg survival\tAvg consumption\tAvg final drive")
+    print(
+        "\nCheckpoint\tAvg steps\tFull horizon\tHealthy\tInt drive\t"
+        "Worst deficit\tMin state\tNeed cov\tNeed match\tBouts\tTotal cons\tAlt visits"
+    )
     for name, metrics in results:
-        print(f"{name}\t{metrics['avg_survival']:.1f}\t{metrics['avg_consumption']:.1f}\t{metrics['avg_final_drive']:.2f}")
+        print(
+            f"{name}\t{metrics['avg_episode_steps']:.1f}\t"
+            f"{metrics['full_horizon_survival_rate']:.1%}\t"
+            f"{metrics['avg_healthy_band_occupancy']:.1%}\t"
+            f"{metrics['avg_integrated_drive']:.3f}\t"
+            f"{metrics['avg_integrated_worst_deficit']:.3f}\t"
+            f"{metrics['avg_minimum_internal_state']:.3f}\t"
+            f"{metrics['dominant_need_coverage_rate']:.1%}\t"
+            f"{metrics['dominant_need_match_rate']:.1%}\t"
+            f"{metrics['avg_consumption_bouts']:.1f}\t"
+            f"{metrics['avg_total_consumption']:.2f}\t"
+            f"{metrics['alternating_visit_count']:.1f}"
+        )
 
 
 def print_diagnostic_block(name, metrics):
@@ -58,6 +63,7 @@ def print_diagnostic_block(name, metrics):
     print(
         f"[{name}] first_food={metrics['first_food_step']:.1f} | "
         f"first_water={metrics['first_water_step']:.1f} | "
+        f"cons_steps={metrics['avg_consumption_steps']:.1f} | "
         f"food_to_water={metrics['food_to_water_success']:.1%} | "
         f"water_to_food={metrics['water_to_food_success']:.1%} | "
         f"alternating_visits={metrics['alternating_visit_count']:.1f}"
@@ -104,7 +110,7 @@ def main():
         print(f"[evaluate] missing checkpoints in this run: {', '.join(missing)}")
 
     results = []
-    for name in ["latest", "best", "stage1_best", "stage2_best", "stage3_best", "stage4_best"]:
+    for name in requested:
         if name not in available:
             continue
         actor_path, critic_path = available[name]
